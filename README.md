@@ -5,7 +5,8 @@ interaksi geser (drag & drop) dengan animasi angkat bidak, highlight langkah
 legal, dan bot **Stockfish 19 Lite** (WASM) yang berjalan di Web Worker.
 
 Repositori: <https://github.com/project-anonymous02/Chess-Website>  
-Demo langsung: <https://chess-website-xi.vercel.app>
+Demo langsung: <https://chess-website-xi.vercel.app>  
+CI: [![CI — Gambit](https://github.com/project-anonymous02/Chess-Website/actions/workflows/ci.yml/badge.svg)](https://github.com/project-anonymous02/Chess-Website/actions/workflows/ci.yml)
 
 ## Fitur
 
@@ -23,9 +24,11 @@ Demo langsung: <https://chess-website-xi.vercel.app>
 - **Fitur permainan** — daftar langkah SAN, bidak tertangkap + selisih materi,
   batal langkah (Undo), menyerah, main lagi, salin PGN, salin FEN, putar papan,
   dialog promosi, dan dialog konfirmasi.
-- **Detail lain** — suara langkah/tangkapan/skak (Web Audio, bisa dimatikan),
-  preferensi tersimpan di localStorage, tata letak responsif, dan antarmuka
-  berbahasa Indonesia.
+- **Suara bidak Chess.com** — suara langkah dan tangkapan dari Myinstants
+  disimpan lokal sebagai MP3 dan dinormalisasi agar terdengar jelas; bisa
+  dimatikan lewat tombol **Suara**.
+- **Detail lain** — preferensi tersimpan di localStorage, tata letak responsif,
+  dan antarmuka berbahasa Indonesia.
 
 ## Cara Bermain
 
@@ -49,6 +52,38 @@ Lalu buka <http://localhost:8080>. Pastikan server menyajikan .wasm sebagai
 application/wasm dan .js sebagai text/javascript (server pengembangan Python
 sudah melakukannya; untuk produksi, vercel.json mengatur header-nya).
 
+## Pengujian di GitHub Actions
+
+Pengujian browser dijalankan di GitHub Actions (`.github/workflows/ci.yml`),
+bukan di mesin lokal. Workflow berjalan otomatis untuk setiap push/PR ke `main`
+dan bisa dipicu manual lewat tab **Actions → CI — Gambit → Run workflow**.
+
+Yang diuji (`tests/e2e.mjs`, Chromium headless via Playwright):
+
+- pemuatan awal, 64 kotak, 32 bidak, engine Stockfish siap, header aset
+  (HTML, JS, CSS, MP3, WASM);
+- performa render langkah normal dan tangkapan: waktu sinkron, jumlah mutasi
+  DOM, dan node kotak papan yang tetap sama;
+- drag & drop nyata, hover legal, balasan bot, klik-untuk-jalan, dan undo;
+- suara langkah/tangkapan, toggle suara mati/nyala, materi tertangkap;
+- promosi pion, putar papan, konfirmasi game baru, menyerah, main lagi;
+- giliran bot: total waktu, long task, depth/PV engine;
+- layout mobile 390 px tanpa overflow horizontal dan tanpa error runtime/jaringan.
+
+Untuk menguji situs yang sudah dideploy, jalankan workflow manual dengan input
+`site_url` (misalnya `https://chess-website-xi.vercel.app`). Workflow juga
+mengunggah laporan `test-results/report.json` serta screenshot sebagai artifact.
+
+Menjalankan langsung di lokal bersifat opsional (butuh Node.js >= 20):
+
+~~~bash
+npm install
+npx playwright install --with-deps chromium
+npm test
+# atau uji situs live:
+SITE_URL=https://chess-website-xi.vercel.app npm test
+~~~
+
 ## Teknologi & Struktur
 
 | Path | Isi |
@@ -64,7 +99,12 @@ sudah melakukannya; untuk produksi, vercel.json mengatur header-nya).
 | engine/Copying.txt | Lisensi GPLv3 Stockfish.js |
 | pieces/*.svg | 12 bidak SVG (Cburnett, CC BY-SA 3.0) |
 | pieces/LICENSE.md | Atribusi & lisensi bidak |
+| audio/chess-move.mp3 | Suara langkah bidak (Chess.com Piece Move, Myinstants) |
+| audio/chess-capture.mp3 | Suara tangkapan bidak (Chess.com Capture Piece Sound, Myinstants) |
 | vercel.json | Header MIME .wasm, cache, dan header keamanan |
+| package.json | Dependensi pengujian (Playwright) dan script `npm test` |
+| tests/e2e.mjs | Pengujian E2E, fungsional, performa, dan layout mobile |
+| .github/workflows/ci.yml | Workflow GitHub Actions untuk menjalankan pengujian |
 
 Level Stockfish:
 
@@ -85,6 +125,7 @@ produksi. vercel.json memastikan:
 
 - engine/stockfish-19-lite-single.wasm disajikan sebagai application/wasm dan
   engine/stockfish-19-lite-single.js sebagai text/javascript;
+- aset suara disajikan sebagai audio/mpeg dan di-cache;
 - aset engine di-cache jangka panjang (immutable);
 - header keamanan dasar (nosniff, Referrer-Policy, X-Frame-Options,
   Permissions-Policy).
@@ -101,3 +142,5 @@ sumber deployment Vercel.
   sesuai ketentuan GPLv3.
 - **Bidak catur:** karya Cburnett (CC BY-SA 3.0), dikonversi dari komponen
   react-chessboard — lihat [pieces/LICENSE.md](./pieces/LICENSE.md).
+- **Suara bidak:** Chess.com Piece Move dan Chess.com Capture Piece Sound via
+  Myinstants, disimpan lokal di `audio/`.

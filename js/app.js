@@ -6,6 +6,10 @@ const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const PIECE_NAME = { p: 'Bidak', n: 'Kuda', b: 'Gajah', r: 'Benteng', q: 'Ratu', k: 'Raja' };
 const ENGINE_URL = new URL('../engine/stockfish-19-lite-single.js', import.meta.url).href;
 const PREFS_KEY = 'gambit-preferences-v1';
+const SOUND_URLS = {
+  move: new URL('../audio/chess-move.mp3', import.meta.url).href,
+  capture: new URL('../audio/chess-capture.mp3', import.meta.url).href,
+};
 
 const DIFFICULTIES = {
   mudah: { label: 'Pemula', skill: 0, depth: 3, movetime: 250 },
@@ -37,6 +41,7 @@ const state = {
   generation: 0,
   pendingPromotion: null,
   inputLocked: false,
+  moveLog: [],
 };
 
 const engine = new StockfishEngine(ENGINE_URL);
@@ -100,6 +105,29 @@ let dragCtx = null;
 let confirmAction = null;
 let toastTimer = null;
 let audioCtx = null;
+let moveScrollRaf = 0;
+
+const boardView = {
+  orientation: null,
+  cells: new Map(),
+  order: [],
+};
+
+const moveListView = {
+  plies: -1,
+  latestEl: null,
+  lastRow: null,
+};
+
+const capturedView = {
+  human: '',
+  engine: '',
+};
+
+const soundAssets = {
+  move: { url: SOUND_URLS.move, raw: null, buffer: null, loading: null, audio: null },
+  capture: { url: SOUND_URLS.capture, raw: null, buffer: null, loading: null, audio: null },
+};
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -238,59 +266,93 @@ function squareFromPoint(clientX, clientY) {
 /* Rendering                                                           */
 /* ------------------------------------------------------------------ */
 
-function renderBoard() {
-  const board = state.game.board();
+function buildBoardStructure() {
   const fragment = document.createDocumentFragment();
   const oriented = state.orientation === 'w';
+  boardView.cells.clear();
+  boardView.order = [];
 
   for (let displayRow = 0; displayRow < 8; displayRow++) {
     for (let displayCol = 0; displayCol < 8; displayCol++) {
       const boardRow = oriented ? displayRow : 7 - displayRow;
       const boardCol = oriented ? displayCol : 7 - displayCol;
       const square = FILES[boardCol] + (8 - boardRow);
-      const piece = board[boardRow][boardCol];
+      const isLight = (boardCol + (8 - boardRow)) % 2 === 0;
 
       const squareEl = document.createElement('div');
-      const isLight = (boardCol + (8 - boardRow)) % 2 === 0;
       squareEl.className = 'square ' + (isLight ? 'light' : 'dark');
       squareEl.dataset.square = square;
       squareEl.setAttribute('role', 'gridcell');
+      squareEl.setAttribute('aria-label', square + ', kosong');
+      squareEl.dataset.piece = '';
 
+      if (displayRow === 7) {
+        const fileLabel = document.createElement('span');
+        fileLabel.className = 'coord coord-file';
+        fileLabel.textContent = square[0];
+        squareEl.appendChild(fileLabel);
+      }
+      if (displayCol === 0) {
+        const rankLabel = document.createElement('span');
+        rankLabel.className = 'coord coord-rank';
+        rankLabel.textContent = square[1];
+        squareEl.appendChild(rankLabel);
+      }
+
+      boardView.cells.set(square, squareEl);
+      boardView.order.push(squareEl);
+      fragment.appendChild(squareEl);
+    }
+  }
+
+  boardView.orientation = state.orientation;
+  els.board.replaceChildren(fragment);
+}
+
+function syncBoardPieces() {
+  const board = state.game.board();
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const square = FILES[c] + (8 - r);
+      const piece = board[r][c];
+      const squareEl = boardView.cells.get(square);
+      const key = piece ? piece.color + piece.type : '';
+      if (squareEl.dataset.piece === key) continue;
+
+      squareEl.dataset.piece = key;
+      squareEl.classList.toggle('occupied', !!piece);
+      squareEl.classList.toggle('has-w', !!piece && piece.color === 'w');
+      squareEl.classList.toggle('has-b', !!piece && piece.color === 'b');
+
+      let img = squareEl.querySelector('.piece');
       if (piece) {
-        squareEl.classList.add('occupied', 'has-' + piece.color);
-        const img = document.createElement('img');
-        img.className = 'piece';
+        if (!img) {
+          img = document.createElement('img');
+          img.className = 'piece';
+          img.draggable = false;
+          squareEl.insertBefore(img, squareEl.firstChild);
+        }
         img.src = pieceImage(piece.color, piece.type);
         img.alt = colorName(piece.color) + ' ' + PIECE_NAME[piece.type];
-        img.draggable = false;
         img.dataset.color = piece.color;
         img.dataset.type = piece.type;
-        squareEl.appendChild(img);
+      } else if (img) {
+        img.remove();
       }
 
       squareEl.setAttribute(
         'aria-label',
         square + (piece ? ', ' + colorName(piece.color) + ' ' + PIECE_NAME[piece.type] : ', kosong')
       );
-
-      if (displayRow === 7) {
-        const fileLabel = document.createElement('span');
-        fileLabel.className = 'coord coord-file';
-        fileLabel.textContent = FILES[boardCol];
-        squareEl.appendChild(fileLabel);
-      }
-      if (displayCol === 0) {
-        const rankLabel = document.createElement('span');
-        rankLabel.className = 'coord coord-rank';
-        rankLabel.textContent = String(8 - boardRow);
-        squareEl.appendChild(rankLabel);
-      }
-
-      fragment.appendChild(squareEl);
     }
   }
+}
 
-  els.board.replaceChildren(fragment);
+function renderBoard(forceStructure) {
+  if (forceStructure || boardView.orientation !== state.orientation || boardView.cells.size !== 64) {
+    buildBoardStructure();
+  }
+  syncBoardPieces();
   updateHighlights();
 }
 
@@ -308,7 +370,7 @@ function findKingSquare(color) {
 }
 
 function updateHighlights() {
-  const squares = els.board.querySelectorAll('.square');
+  const squares = boardView.order.length ? boardView.order : els.board.querySelectorAll('.square');
   const inCheck = state.game.inCheck();
   const checkSquare = inCheck ? findKingSquare(state.game.turn()) : null;
   const last = state.lastMove;
@@ -326,46 +388,131 @@ function updateHighlights() {
   });
 }
 
-function updateMoveList() {
-  const history = state.game.history();
-  els.moveCount.textContent = String(history.length);
-  els.moveList.replaceChildren();
+function setHoverSquare(square) {
+  if (state.hoverSquare === square) return;
+  if (state.hoverSquare) {
+    const previous = boardView.cells.get(state.hoverSquare);
+    if (previous) previous.classList.remove('is-hover');
+  }
+  state.hoverSquare = square;
+  if (square) {
+    const next = boardView.cells.get(square);
+    if (next) next.classList.add('is-hover');
+  }
+}
 
-  if (history.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'move-empty';
-    const strong = document.createElement('strong');
-    strong.textContent = 'Belum ada langkah';
-    const hint = document.createElement('span');
-    hint.textContent = 'Geser atau klik bidak untuk memulai.';
-    empty.append(strong, hint);
-    els.moveList.appendChild(empty);
+function createMoveRow(pairIndex, whiteSan, blackSan) {
+  const row = document.createElement('div');
+  row.className = 'move-row';
+
+  const num = document.createElement('span');
+  num.className = 'move-num';
+  num.textContent = String(pairIndex + 1) + '.';
+
+  const white = document.createElement('span');
+  white.className = 'move-san';
+  white.textContent = whiteSan || '';
+
+  const black = document.createElement('span');
+  black.className = 'move-san';
+  black.textContent = blackSan || '';
+
+  row.append(num, white, black);
+  return row;
+}
+
+function scheduleMoveListScroll() {
+  if (moveListView.plies <= 10 || moveScrollRaf) return;
+  moveScrollRaf = requestAnimationFrame(() => {
+    moveScrollRaf = requestAnimationFrame(() => {
+      moveScrollRaf = 0;
+      els.moveList.scrollTop = 1e9;
+    });
+  });
+}
+
+function rebuildMoveList(moves) {
+  els.moveList.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  const latestIndex = moves.length - 1;
+  let latestEl = null;
+  let lastRow = null;
+  let lastBlackEl = null;
+
+  for (let i = 0; i < moves.length; i += 2) {
+    const row = createMoveRow(i / 2, moves[i].san, moves[i + 1] ? moves[i + 1].san : '');
+    fragment.appendChild(row);
+    lastRow = row;
+    lastBlackEl = row.children[2];
+    if (i === latestIndex) latestEl = row.children[1];
+    else if (i + 1 === latestIndex) latestEl = row.children[2];
+  }
+
+  els.moveList.appendChild(fragment);
+  if (latestEl) latestEl.classList.add('is-latest');
+  moveListView.plies = moves.length;
+  moveListView.latestEl = latestEl;
+  moveListView.lastRow = lastRow;
+  moveListView.lastBlackEl = lastBlackEl;
+  scheduleMoveListScroll();
+}
+
+function appendMoveToList(san, plyIndex) {
+  if (moveListView.plies === 0) {
+    els.moveList.replaceChildren();
+  } else if (moveListView.latestEl) {
+    moveListView.latestEl.classList.remove('is-latest');
+  }
+
+  let sanEl;
+  if (plyIndex % 2 === 0) {
+    const row = createMoveRow(plyIndex / 2, san, '');
+    els.moveList.appendChild(row);
+    moveListView.lastRow = row;
+    moveListView.lastBlackEl = row.children[2];
+    sanEl = row.children[1];
+  } else {
+    const row = moveListView.lastRow;
+    if (!row || !row.isConnected) return false;
+    sanEl = row.children[2];
+    sanEl.textContent = san;
+  }
+
+  sanEl.classList.add('is-latest');
+  moveListView.latestEl = sanEl;
+  moveListView.plies = plyIndex + 1;
+  scheduleMoveListScroll();
+  return true;
+}
+
+function updateMoveList() {
+  const moves = state.moveLog;
+  const count = moves.length;
+  els.moveCount.textContent = String(count);
+
+  if (count === 0) {
+    if (moveListView.plies !== 0) {
+      els.moveList.replaceChildren();
+      const empty = document.createElement('div');
+      empty.className = 'move-empty';
+      const strong = document.createElement('strong');
+      strong.textContent = 'Belum ada langkah';
+      const hint = document.createElement('span');
+      hint.textContent = 'Geser atau klik bidak untuk memulai.';
+      empty.append(strong, hint);
+      els.moveList.appendChild(empty);
+      moveListView.plies = 0;
+      moveListView.latestEl = null;
+      moveListView.lastRow = null;
+      moveListView.lastBlackEl = null;
+    }
     return;
   }
 
-  const fragment = document.createDocumentFragment();
-  const latestIndex = history.length - 1;
-  for (let i = 0; i < history.length; i += 2) {
-    const row = document.createElement('div');
-    row.className = 'move-row';
-
-    const num = document.createElement('span');
-    num.className = 'move-num';
-    num.textContent = String(i / 2 + 1) + '.';
-
-    const white = document.createElement('span');
-    white.className = 'move-san' + (i === latestIndex ? ' is-latest' : '');
-    white.textContent = history[i] || '';
-
-    const black = document.createElement('span');
-    black.className = 'move-san' + (i + 1 === latestIndex ? ' is-latest' : '');
-    black.textContent = history[i + 1] || '';
-
-    row.append(num, white, black);
-    fragment.appendChild(row);
+  if (moveListView.plies >= 0 && count === moveListView.plies + 1) {
+    if (appendMoveToList(moves[count - 1].san, count - 1)) return;
   }
-  els.moveList.appendChild(fragment);
-  els.moveList.scrollTop = els.moveList.scrollHeight;
+  rebuildMoveList(moves);
 }
 
 function renderCapturedPieces(container, items) {
@@ -405,14 +552,24 @@ function updateCaptured() {
   const capturedByHuman = missing[engineColor].map((type) => ({ color: engineColor, type }));
   const capturedByEngine = missing[humanColor].map((type) => ({ color: humanColor, type }));
 
-  renderCapturedPieces(els.playerCaptured, capturedByHuman);
-  renderCapturedPieces(els.opponentCaptured, capturedByEngine);
+  const humanSig = capturedByHuman.map((item) => item.color + item.type).join(',');
+  const engineSig = capturedByEngine.map((item) => item.color + item.type).join(',');
+  if (humanSig !== capturedView.human) {
+    renderCapturedPieces(els.playerCaptured, capturedByHuman);
+    capturedView.human = humanSig;
+  }
+  if (engineSig !== capturedView.engine) {
+    renderCapturedPieces(els.opponentCaptured, capturedByEngine);
+    capturedView.engine = engineSig;
+  }
 
   const humanValue = capturedByHuman.reduce((sum, item) => sum + PIECE_VALUE[item.type], 0);
   const engineValue = capturedByEngine.reduce((sum, item) => sum + PIECE_VALUE[item.type], 0);
   const diff = humanValue - engineValue;
-  els.playerMaterial.textContent = diff > 0 ? '+' + diff : '';
-  els.opponentMaterial.textContent = diff < 0 ? '+' + -diff : '';
+  const humanText = diff > 0 ? '+' + diff : '';
+  const engineText = diff < 0 ? '+' + -diff : '';
+  if (els.playerMaterial.textContent !== humanText) els.playerMaterial.textContent = humanText;
+  if (els.opponentMaterial.textContent !== engineText) els.opponentMaterial.textContent = engineText;
 }
 
 function renderEval() {
@@ -477,7 +634,7 @@ function updateTurnCards() {
 }
 
 function updateControls() {
-  const hasMoves = state.game.history().length > 0;
+  const hasMoves = state.moveLog.length > 0;
   els.undoBtn.disabled = !hasMoves || !!state.pendingPromotion;
   els.resignBtn.disabled = !!state.result;
 }
@@ -653,18 +810,50 @@ async function botMove() {
   const cfg = currentDifficulty();
   let best = null;
 
+  let pendingInfo = null;
+  let infoTimer = 0;
+  let lastInfoAt = 0;
+  const stopInfo = () => {
+    if (infoTimer) {
+      clearTimeout(infoTimer);
+      infoTimer = 0;
+    }
+    pendingInfo = null;
+  };
+  const flushInfo = () => {
+    infoTimer = 0;
+    if (generation !== state.generation || state.result || !pendingInfo) return;
+    lastInfoAt = performance.now();
+    const info = pendingInfo;
+    pendingInfo = null;
+    applyEngineInfo(info, fen, turn);
+  };
+  const queueInfo = (info) => {
+    if (generation !== state.generation || state.result) return;
+    pendingInfo = info;
+    if (infoTimer) return;
+    const now = performance.now();
+    const wait = 110 - (now - lastInfoAt);
+    if (wait <= 0) {
+      lastInfoAt = now;
+      const latest = pendingInfo;
+      pendingInfo = null;
+      applyEngineInfo(latest, fen, turn);
+    } else {
+      infoTimer = setTimeout(flushInfo, wait);
+    }
+  };
+
   try {
     best = await engine.search({
       fen,
       skill: cfg.skill,
       depth: cfg.depth,
       movetime: cfg.movetime,
-      onInfo: (info) => {
-        if (generation !== state.generation || state.result) return;
-        applyEngineInfo(info, fen, turn);
-      },
+      onInfo: queueInfo,
     });
   } catch (error) {
+    stopInfo();
     if (generation === state.generation) {
       state.engineBusy = false;
       state.engineReady = false;
@@ -677,6 +866,16 @@ async function botMove() {
       toast('Mesin mengalami gangguan. Klik "Coba muat ulang mesin".');
     }
     return;
+  }
+
+  if (infoTimer) {
+    clearTimeout(infoTimer);
+    infoTimer = 0;
+  }
+  if (pendingInfo && generation === state.generation && !state.result) {
+    const finalInfo = pendingInfo;
+    pendingInfo = null;
+    applyEngineInfo(finalInfo, fen, turn);
   }
 
   if (generation !== state.generation || state.result) return;
@@ -773,9 +972,6 @@ function evaluateGameOver() {
       detail: '50 langkah tanpa tangkapan atau langkah bidak.',
     };
   }
-  if (game.isDraw()) {
-    return { winner: null, title: 'Remis', detail: 'Permainan berakhir seri.' };
-  }
   return null;
 }
 
@@ -797,7 +993,7 @@ function showGameOver(result, delay) {
     if (generation !== state.generation || state.result !== result) return;
     els.gameOverTitle.textContent = result.title;
     els.gameOverDetail.textContent = result.detail;
-    const plies = state.game.history().length;
+    const plies = state.moveLog.length;
     els.gameOverMoves.textContent =
       plies === 0 ? 'Belum ada langkah' : Math.ceil(plies / 2) + ' langkah dimainkan';
     els.gameOverEmblem.textContent =
@@ -807,21 +1003,23 @@ function showGameOver(result, delay) {
 }
 
 function afterMove(move) {
+  state.moveLog.push(move);
   state.lastMove = { from: move.from, to: move.to };
   state.hoverSquare = null;
   state.dragging = null;
 
-  const over = checkGameOver();
-
   renderBoard();
   updateMoveList();
   updateCaptured();
+  playMoveSound(move);
+
+  const over = checkGameOver();
+
   updateStatus();
   updateTurnCards();
   updateControls();
   updateEnginePanel();
   renderEval();
-  playMoveSound(move);
 
   if (!over) {
     if (state.game.turn() !== state.humanColor) {
@@ -846,7 +1044,7 @@ function clearSelection() {
   updateHighlights();
 }
 
-function selectSquare(square) {
+function selectSquare(square, skipHighlight) {
   state.selected = square;
   state.legalMoves = new Map();
   state.hoverSquare = null;
@@ -856,7 +1054,7 @@ function selectSquare(square) {
       if (!state.legalMoves.has(move.to)) state.legalMoves.set(move.to, move);
     }
   }
-  updateHighlights();
+  if (!skipHighlight) updateHighlights();
 }
 
 function makeHumanMove(from, to, promotion) {
@@ -885,6 +1083,7 @@ function startNewGame(color) {
   closeDialogs();
 
   state.game = new Chess();
+  state.moveLog = [];
   state.humanColor = nextColor;
   state.orientation = nextColor;
   resetSelection();
@@ -912,8 +1111,7 @@ function startNewGame(color) {
 }
 
 function undoMove() {
-  const history = state.game.history({ verbose: true });
-  if (!history.length || state.pendingPromotion) return;
+  if (!state.moveLog.length || state.pendingPromotion) return;
 
   state.generation += 1;
   engine.cancel();
@@ -922,19 +1120,19 @@ function undoMove() {
   if (els.gameOverDialog.open) els.gameOverDialog.close();
   clearDragArtifacts();
 
-  const last = history[history.length - 1];
-  if (last.color === state.humanColor) {
-    state.game.undo();
-  } else {
-    state.game.undo();
-    if (state.game.history().length > 0 && state.game.turn() !== state.humanColor) {
+  const last = state.moveLog.pop();
+  state.game.undo();
+  if (last && last.color !== state.humanColor && state.moveLog.length > 0) {
+    const previous = state.moveLog[state.moveLog.length - 1];
+    if (previous.color === state.humanColor) {
+      state.moveLog.pop();
       state.game.undo();
     }
   }
 
   resetSelection();
   state.dragging = null;
-  const remaining = state.game.history({ verbose: true });
+  const remaining = state.moveLog;
   state.lastMove = remaining.length
     ? { from: remaining[remaining.length - 1].from, to: remaining[remaining.length - 1].to }
     : null;
@@ -959,7 +1157,7 @@ function requestSideColor(color) {
   if (color !== 'w' && color !== 'b') return;
   if (color === state.humanColor) return;
   const apply = () => startNewGame(color);
-  if (state.game.history().length > 0 && !state.result) {
+  if (state.moveLog.length > 0 && !state.result) {
     showConfirm({
       title: 'Ganti sisi?',
       message: 'Mengganti warna akan memulai game baru. Progres saat ini akan hilang.',
@@ -973,7 +1171,7 @@ function requestSideColor(color) {
 
 function requestNewGame() {
   const apply = () => startNewGame(state.humanColor);
-  if (state.game.history().length > 0 && !state.result) {
+  if (state.moveLog.length > 0 && !state.result) {
     showConfirm({
       title: 'Mulai game baru?',
       message: 'Progres game saat ini akan hilang.',
@@ -1207,10 +1405,7 @@ function onDragMove(event) {
       ctx.ghost.style.transform = 'translate3d(' + moveX + 'px, ' + moveY + 'px, 0)';
       const square = squareFromPoint(ev.clientX, ev.clientY);
       const hover = square && square !== ctx.from && state.legalMoves.has(square) ? square : null;
-      if (state.hoverSquare !== hover) {
-        state.hoverSquare = hover;
-        updateHighlights();
-      }
+      setHoverSquare(hover);
     });
   }
 }
@@ -1319,7 +1514,6 @@ function onDragUp(event) {
     return;
   }
 
-  updateHighlights();
   ctx.inner.classList.remove('is-lifted');
   const last = ctx.lastEvent || event;
   ctx.ghost.style.transform =
@@ -1360,7 +1554,7 @@ function handleBoardPointerDown(event) {
   if (piece && piece.color === state.humanColor) {
     event.preventDefault();
     const wasSelected = state.selected === square;
-    selectSquare(square);
+    selectSquare(square, true);
     beginDrag(event, squareEl, square, piece, wasSelected);
     return;
   }
@@ -1373,6 +1567,123 @@ function handleBoardPointerDown(event) {
 /* ------------------------------------------------------------------ */
 /* Sound                                                               */
 /* ------------------------------------------------------------------ */
+
+function ensureAudioContext() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return null;
+  if (!audioCtx) audioCtx = new Ctor();
+  if (audioCtx.state === 'suspended') {
+    const resumed = audioCtx.resume();
+    if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {});
+  }
+  return audioCtx;
+}
+
+function primeSoundAssets() {
+  for (const kind of Object.keys(soundAssets)) {
+    const asset = soundAssets[kind];
+    if (!asset.raw) {
+      fetch(asset.url, { cache: 'force-cache' })
+        .then((response) => {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.arrayBuffer();
+        })
+        .then((raw) => {
+          asset.raw = raw;
+        })
+        .catch(() => {});
+    }
+    if (!asset.audio) {
+      try {
+        const audio = new Audio(asset.url);
+        audio.preload = 'auto';
+        audio.volume = 1;
+        asset.audio = audio;
+      } catch (_) {
+        /* audio element unavailable */
+      }
+    }
+  }
+}
+
+function decodeSoundAsset(kind, ctx) {
+  const asset = soundAssets[kind];
+  if (!asset) return Promise.resolve(null);
+  if (asset.buffer) return Promise.resolve(asset.buffer);
+  if (!ctx) return Promise.resolve(null);
+  if (!asset.loading) {
+    asset.loading = (async () => {
+      let raw = asset.raw;
+      if (!raw) {
+        const response = await fetch(asset.url, { cache: 'force-cache' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        raw = await response.arrayBuffer();
+        asset.raw = raw;
+      }
+      const buffer = await new Promise((resolve, reject) => {
+        const copy = raw.slice(0);
+        const result = ctx.decodeAudioData(copy, resolve, reject);
+        if (result && typeof result.then === 'function') result.then(resolve, reject);
+      });
+      asset.buffer = buffer;
+      return buffer;
+    })()
+      .catch(() => null)
+      .finally(() => {
+        asset.loading = null;
+      });
+  }
+  return asset.loading;
+}
+
+function unlockAudio() {
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+  for (const kind of Object.keys(soundAssets)) {
+    void decodeSoundAsset(kind, ctx);
+  }
+}
+
+function playSample(kind) {
+  if (!state.soundOn) return true;
+  const asset = soundAssets[kind];
+  if (!asset) return false;
+  const ctx = ensureAudioContext();
+  if (ctx) {
+    if (asset.buffer) {
+      try {
+        const source = ctx.createBufferSource();
+        source.buffer = asset.buffer;
+        const gain = ctx.createGain();
+        gain.gain.value = 1;
+        source.connect(gain).connect(ctx.destination);
+        source.start(0);
+        return true;
+      } catch (_) {
+        /* fall back to HTMLAudioElement */
+      }
+    } else {
+      void decodeSoundAsset(kind, ctx);
+    }
+  }
+  if (!asset.audio) {
+    try {
+      asset.audio = new Audio(asset.url);
+      asset.audio.preload = 'auto';
+      asset.audio.volume = 1;
+    } catch (_) {
+      return false;
+    }
+  }
+  try {
+    asset.audio.currentTime = 0;
+    const attempt = asset.audio.play();
+    if (attempt && typeof attempt.catch === 'function') attempt.catch(() => {});
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 function playSound(kind) {
   if (!state.soundOn) return;
@@ -1426,24 +1737,15 @@ function playSound(kind) {
 }
 
 function playMoveSound(move) {
+  if (!state.soundOn) return;
+  const isCapture = !!(move && (move.flags.includes('c') || move.flags.includes('e')));
+  if (!playSample(isCapture ? 'capture' : 'move')) {
+    playSound(isCapture ? 'capture' : 'move');
+  }
   if (state.result) {
     if (state.result.winner === null) playSound('draw');
     else playSound(state.result.winner === state.humanColor ? 'win' : 'lose');
-    return;
   }
-  if (state.game.inCheck()) {
-    playSound('check');
-    return;
-  }
-  if (move && (move.flags.includes('k') || move.flags.includes('q'))) {
-    playSound('castle');
-    return;
-  }
-  if (move && (move.flags.includes('c') || move.flags.includes('e'))) {
-    playSound('capture');
-    return;
-  }
-  playSound('move');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1499,6 +1801,8 @@ async function copyText(text, label) {
 /* ------------------------------------------------------------------ */
 
 function bindEvents() {
+  window.addEventListener('pointerdown', unlockAudio, { passive: true, capture: true });
+  window.addEventListener('keydown', unlockAudio, { capture: true });
   els.board.addEventListener('pointerdown', handleBoardPointerDown);
   els.board.addEventListener('contextmenu', (event) => {
     event.preventDefault();
@@ -1587,6 +1891,7 @@ function bindEvents() {
 function init() {
   loadPreferences();
   bindEvents();
+  primeSoundAssets();
   initEngine();
   startNewGame(state.humanColor);
 

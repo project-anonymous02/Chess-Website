@@ -1,0 +1,16 @@
+{
+  "name": "gambit-chess-website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Gambit — chess vs Stockfish 19 Lite, static site with Playwright E2E tests",
+  "scripts": {
+    "test": "node tests/e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.52.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
