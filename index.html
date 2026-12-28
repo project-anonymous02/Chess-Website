@@ -83,6 +83,21 @@
         </div>
       </section>
 
+      <section id="reviewPanel" class="panel review-panel" aria-live="polite" hidden>
+        <div class="panel-head">
+          <h2>Review Game</h2>
+          <span class="review-status" id="reviewStatus">Menganalisis…</span>
+        </div>
+        <div class="review-summary" id="reviewSummary"></div>
+        <p class="review-current" id="reviewCurrent"></p>
+        <div class="review-nav">
+          <button id="reviewPrev" class="btn btn-ghost btn-small" type="button">◀ Sebelumnya</button>
+          <span class="review-ply" id="reviewPly">Awal</span>
+          <button id="reviewNext" class="btn btn-ghost btn-small" type="button">Berikutnya ▶</button>
+        </div>
+        <button id="reviewExit" class="btn btn-ghost btn-small btn-block" type="button">Kembali ke Papan</button>
+      </section>
+
       <section class="panel engine-panel">
         <div class="panel-head">
           <h2>Stockfish 19 Lite</h2>
@@ -129,7 +144,7 @@
             <button type="button" data-difficulty="sulit">Mahir</button>
             <button type="button" data-difficulty="ahli">Ahli</button>
           </div>
-          <p class="field-note" id="levelNote">Skill 5 · Depth 6 · 500 ms</p>
+          <p class="field-note" id="levelNote">Skill 1 · Depth 2 · 140 ms</p>
         </div>
         <div class="field">
           <label>Main sebagai</label>
@@ -142,6 +157,7 @@
 
       <section class="panel actions-panel">
         <button id="newGameBtn" class="btn btn-primary btn-block" type="button">Game Baru</button>
+        <button id="reviewBtn" class="btn btn-ghost btn-block review-entry" type="button" hidden>Review Game</button>
         <div class="action-grid">
           <button id="undoBtn" class="btn btn-ghost" type="button">Undo</button>
           <button id="resignBtn" class="btn btn-ghost btn-danger" type="button">Menyerah</button>
@@ -175,6 +191,7 @@
       <p id="gameOverDetail" class="modal-sub"></p>
       <p id="gameOverMoves" class="modal-meta"></p>
       <div class="modal-actions">
+        <button id="gameOverReview" class="btn btn-ghost" type="button">Review Game</button>
         <button id="gameOverAgain" class="btn btn-primary" type="button">Main Lagi</button>
         <button id="gameOverClose" class="btn btn-ghost" type="button">Lihat Papan</button>
       </div>

@@ -12,11 +12,22 @@ const SOUND_URLS = {
 };
 
 const DIFFICULTIES = {
-  mudah: { label: 'Pemula', skill: 0, depth: 3, movetime: 250 },
-  sedang: { label: 'Menengah', skill: 5, depth: 6, movetime: 500 },
-  sulit: { label: 'Mahir', skill: 12, depth: 10, movetime: 1000 },
-  ahli: { label: 'Ahli', skill: 20, depth: 16, movetime: 2000 },
+  mudah: { label: 'Pemula', skill: 0, depth: 1, movetime: 80, random: 0.4 },
+  sedang: { label: 'Menengah', skill: 1, depth: 2, movetime: 140, random: 0.2 },
+  sulit: { label: 'Mahir', skill: 6, depth: 5, movetime: 400, random: 0.06 },
+  ahli: { label: 'Ahli', skill: 14, depth: 9, movetime: 900, random: 0 },
 };
+
+const REVIEW_DEPTH = 7;
+const REVIEW_MOVETIME = 90;
+const REVIEW_META = {
+  best: { label: 'Terbaik', mark: '★' },
+  good: { label: 'Baik', mark: '✓' },
+  inaccuracy: { label: 'Kurang Tepat', mark: '?!' },
+  mistake: { label: 'Kesalahan', mark: '?' },
+  blunder: { label: 'Blunder', mark: '??' },
+};
+const REVIEW_ORDER = ['best', 'good', 'inaccuracy', 'mistake', 'blunder'];
 
 const state = {
   game: new Chess(),
@@ -42,6 +53,7 @@ const state = {
   pendingPromotion: null,
   inputLocked: false,
   moveLog: [],
+  review: null,
 };
 
 const engine = new StockfishEngine(ENGINE_URL);
@@ -94,6 +106,16 @@ const els = {
   gameOverEmblem: byId('gameOverEmblem'),
   gameOverAgain: byId('gameOverAgain'),
   gameOverClose: byId('gameOverClose'),
+  gameOverReview: byId('gameOverReview'),
+  reviewBtn: byId('reviewBtn'),
+  reviewPanel: byId('reviewPanel'),
+  reviewStatus: byId('reviewStatus'),
+  reviewSummary: byId('reviewSummary'),
+  reviewCurrent: byId('reviewCurrent'),
+  reviewPly: byId('reviewPly'),
+  reviewPrev: byId('reviewPrev'),
+  reviewNext: byId('reviewNext'),
+  reviewExit: byId('reviewExit'),
   confirmDialog: byId('confirmDialog'),
   confirmTitle: byId('confirmTitle'),
   confirmMessage: byId('confirmMessage'),
@@ -148,11 +170,16 @@ function pieceImage(color, type) {
 function canHumanMoveNow() {
   return (
     !state.result &&
+    !state.review &&
     !state.engineBusy &&
     !state.pendingPromotion &&
     !state.inputLocked &&
     state.game.turn() === state.humanColor
   );
+}
+
+function viewGame() {
+  return state.review ? state.review.game : state.game;
 }
 
 function formatNodes(n) {
@@ -162,15 +189,15 @@ function formatNodes(n) {
   return (n / 1000000).toFixed(2).replace(/\.?0+$/, '') + 'M';
 }
 
-function formatEval() {
-  if (state.evalMate != null) {
-    const n = Math.abs(state.evalMate);
-    return (state.evalMate > 0 ? '+M' : '-M') + n;
+function formatEval(cp = state.evalCp, mate = state.evalMate) {
+  if (mate != null) {
+    const n = Math.abs(mate);
+    return (mate > 0 ? '+M' : '-M') + n;
   }
-  const pawns = state.evalCp / 100;
+  const pawns = cp / 100;
   let text = pawns.toFixed(2);
   if (text === '-0.00') text = '0.00';
-  return (state.evalCp > 0 ? '+' : '') + text;
+  return (cp > 0 ? '+' : '') + text;
 }
 
 function toast(message) {
@@ -310,7 +337,7 @@ function buildBoardStructure() {
 }
 
 function syncBoardPieces() {
-  const board = state.game.board();
+  const board = viewGame().board();
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const square = FILES[c] + (8 - r);
@@ -357,7 +384,7 @@ function renderBoard(forceStructure) {
 }
 
 function findKingSquare(color) {
-  const board = state.game.board();
+  const board = viewGame().board();
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const piece = board[r][c];
@@ -371,9 +398,11 @@ function findKingSquare(color) {
 
 function updateHighlights() {
   const squares = boardView.order.length ? boardView.order : els.board.querySelectorAll('.square');
-  const inCheck = state.game.inCheck();
-  const checkSquare = inCheck ? findKingSquare(state.game.turn()) : null;
-  const last = state.lastMove;
+  const game = viewGame();
+  const inCheck = game.inCheck();
+  const checkSquare = inCheck ? findKingSquare(game.turn()) : null;
+  const review = state.review;
+  const last = review ? (review.ply > 0 ? review.moves[review.ply - 1] : null) : state.lastMove;
 
   squares.forEach((squareEl) => {
     const name = squareEl.dataset.square;
@@ -533,7 +562,7 @@ function updateCaptured() {
     b: { p: 0, n: 0, b: 0, r: 0, q: 0 },
   };
 
-  for (const row of state.game.board()) {
+  for (const row of viewGame().board()) {
     for (const piece of row) {
       if (piece && piece.type !== 'k') counts[piece.color][piece.type] += 1;
     }
@@ -574,21 +603,43 @@ function updateCaptured() {
 
 function renderEval() {
   const showEval = !state.engineLoading && !state.engineError;
-  const probability =
-    state.evalMate != null
-      ? state.evalMate > 0
-        ? 1
-        : 0
-      : 1 / (1 + Math.exp(-0.00368208 * state.evalCp));
+  let cp = state.evalCp;
+  let mate = state.evalMate;
+  let available = showEval;
+  if (state.review) {
+    const entry = state.review.analysis[state.review.ply];
+    if (entry && entry.white) {
+      cp = entry.white.cp ?? 0;
+      mate = entry.white.mate;
+    } else {
+      available = false;
+    }
+  }
+  const probability = mate != null ? (mate > 0 ? 1 : 0) : 1 / (1 + Math.exp(-0.00368208 * cp));
   const clamped = Math.min(0.96, Math.max(0.04, probability));
   els.evalFill.style.height = (clamped * 100).toFixed(1) + '%';
   els.evalBar.classList.toggle('is-flipped', state.orientation === 'b');
-  const text = formatEval();
-  els.evalScore.textContent = showEval ? text : '—';
-  els.engineEval.textContent = showEval ? text : '—';
+  els.evalScore.textContent = available ? formatEval(cp, mate) : '—';
+  els.engineEval.textContent = showEval ? formatEval() : '—';
 }
 
 function updateStatus() {
+  if (state.review) {
+    const review = state.review;
+    const move = review.ply > 0 ? review.moves[review.ply - 1] : null;
+    const result = review.ply > 0 ? review.results[review.ply - 1] : null;
+    let detail = 'Posisi awal. Tekan Berikutnya atau klik langkah untuk menelusuri.';
+    if (move) {
+      detail = 'Langkah ' + review.ply + ' dari ' + review.total + ' · ' + move.san;
+      if (result) detail += ' · ' + REVIEW_META[result.quality].label;
+      else if (review.status === 'analyzing') detail += ' · menganalisis…';
+    }
+    els.statusTitle.textContent = 'Review Game';
+    els.statusDetail.textContent = detail;
+    els.statusPanel.classList.remove('is-thinking');
+    els.statusPanel.classList.add('is-over');
+    return;
+  }
   const game = state.game;
   const humanTurn = game.turn() === state.humanColor;
   let title = 'Giliranmu';
@@ -635,8 +686,11 @@ function updateTurnCards() {
 
 function updateControls() {
   const hasMoves = state.moveLog.length > 0;
-  els.undoBtn.disabled = !hasMoves || !!state.pendingPromotion;
-  els.resignBtn.disabled = !!state.result;
+  const reviewing = !!state.review;
+  els.undoBtn.disabled = reviewing || !hasMoves || !!state.pendingPromotion;
+  els.resignBtn.disabled = reviewing || !!state.result;
+  els.reviewBtn.hidden = !state.result || reviewing;
+  els.reviewBtn.disabled = !hasMoves;
 }
 
 function updateEnginePanel() {
@@ -889,6 +943,15 @@ async function botMove() {
     return;
   }
 
+  // Level mudah/menengah sesekali memilih langkah legal acak supaya benar-benar ramah pemula.
+  if (cfg.random && Math.random() < cfg.random) {
+    const legal = state.game.moves({ verbose: true });
+    if (legal.length) {
+      const pick = legal[Math.floor(Math.random() * legal.length)];
+      best = { from: pick.from, to: pick.to, promotion: pick.promotion || undefined };
+    }
+  }
+
   let move = null;
   try {
     move = state.game.move({
@@ -990,7 +1053,7 @@ function showGameOver(result, delay) {
   const generation = state.generation;
   const wait = typeof delay === 'number' ? delay : 420;
   setTimeout(() => {
-    if (generation !== state.generation || state.result !== result) return;
+    if (generation !== state.generation || state.result !== result || state.review) return;
     els.gameOverTitle.textContent = result.title;
     els.gameOverDetail.textContent = result.detail;
     const plies = state.moveLog.length;
@@ -998,8 +1061,359 @@ function showGameOver(result, delay) {
       plies === 0 ? 'Belum ada langkah' : Math.ceil(plies / 2) + ' langkah dimainkan';
     els.gameOverEmblem.textContent =
       result.winner === null ? '½' : result.winner === state.humanColor ? '♛' : '♚';
+    els.gameOverReview.disabled = plies === 0;
     if (!els.gameOverDialog.open) els.gameOverDialog.showModal();
   }, wait);
+}
+
+/* ------------------------------------------------------------------ */
+/* Game review                                                         */
+/* ------------------------------------------------------------------ */
+
+function whiteEvalFromScore(score, turn) {
+  if (!score) return null;
+  if (score.type === 'mate') {
+    return { cp: null, mate: turn === 'w' ? score.value : -score.value };
+  }
+  return { cp: turn === 'w' ? score.value : -score.value, mate: null };
+}
+
+function evalToPawns(entry) {
+  if (!entry) return 0;
+  if (entry.mate != null) return entry.mate > 0 ? 10 : -10;
+  return (entry.cp || 0) / 100;
+}
+
+function sameMove(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.from === b.from &&
+    a.to === b.to &&
+    (a.promotion || '') === (b.promotion || '')
+  );
+}
+
+function uciMoveToSan(fen, move) {
+  if (!move) return null;
+  try {
+    const tmp = new Chess(fen);
+    const played = tmp.move({
+      from: move.from,
+      to: move.to,
+      promotion: move.promotion || undefined,
+    });
+    return played ? played.san : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function classifyReviewMove(review, idx) {
+  const before = review.analysis[idx];
+  const after = review.analysis[idx + 1];
+  const move = review.moves[idx];
+  if (!before || !after || !move || !before.white || !after.white) return null;
+  const mover = idx % 2 === 0 ? 'w' : 'b';
+  const sign = mover === 'w' ? 1 : -1;
+  const delta = (evalToPawns(after.white) - evalToPawns(before.white)) * sign;
+  const isBest = sameMove(move, before.best);
+  let quality;
+  if (isBest || delta >= -0.05) quality = 'best';
+  else if (delta >= -0.35) quality = 'good';
+  else if (delta >= -0.8) quality = 'inaccuracy';
+  else if (delta >= -1.6) quality = 'mistake';
+  else quality = 'blunder';
+  return {
+    quality,
+    delta,
+    bestSan: before.best ? uciMoveToSan(review.fens[idx], before.best) : null,
+  };
+}
+
+function annotateReviewMove(review, idx) {
+  const result = review.results[idx];
+  if (!result) return;
+  const el = els.moveList.querySelector('.move-san[data-ply="' + idx + '"]');
+  if (!el) return;
+  const meta = REVIEW_META[result.quality];
+  el.dataset.quality = result.quality;
+  el.dataset.mark = meta.mark;
+  el.title = meta.label + (result.bestSan ? ' · Terbaik: ' + result.bestSan : '');
+}
+
+function renderReviewPanel() {
+  const review = state.review;
+  if (!review) return;
+  els.reviewPanel.hidden = false;
+  if (review.status === 'analyzing') {
+    els.reviewStatus.textContent =
+      'Menganalisis ' + Math.min(review.evaluated, review.total + 1) + '/' + (review.total + 1) + '…';
+  } else if (review.status === 'error') {
+    els.reviewStatus.textContent = 'Analisis gagal';
+  } else {
+    els.reviewStatus.textContent = 'Selesai';
+  }
+
+  els.reviewSummary.replaceChildren();
+  for (const quality of REVIEW_ORDER) {
+    const meta = REVIEW_META[quality];
+    const chip = document.createElement('span');
+    chip.className = 'review-chip';
+    chip.dataset.quality = quality;
+    chip.textContent = meta.mark + ' ' + meta.label + ' ' + review.summary[quality];
+    els.reviewSummary.appendChild(chip);
+  }
+
+  els.reviewPly.textContent =
+    review.ply === 0 ? 'Awal' : 'Langkah ' + review.ply + '/' + review.total;
+  els.reviewPrev.disabled = review.ply <= 0;
+  els.reviewNext.disabled = review.ply >= review.total;
+
+  if (review.ply === 0) {
+    els.reviewCurrent.textContent =
+      'Posisi awal. Tekan Berikutnya atau klik langkah di Riwayat Langkah.';
+  } else {
+    const idx = review.ply - 1;
+    const move = review.moves[idx];
+    const turnLabel = idx % 2 === 0 ? 'Putih' : 'Hitam';
+    const result = review.results[idx];
+    if (result) {
+      let text =
+        'Langkah ' + review.ply + ' · ' + turnLabel + ' ' + move.san + ' — ' +
+        REVIEW_META[result.quality].label;
+      const entry = review.analysis[review.ply];
+      if (entry && entry.white) {
+        text += ' · Eval ' + formatEval(entry.white.cp ?? 0, entry.white.mate);
+      }
+      if (result.bestSan && result.bestSan !== move.san) {
+        text += ' · Terbaik: ' + result.bestSan;
+      }
+      els.reviewCurrent.textContent = text;
+    } else if (review.status === 'error') {
+      els.reviewCurrent.textContent =
+        turnLabel + ' ' + move.san + ' — ' + (review.error || 'analisis tidak tersedia');
+    } else {
+      els.reviewCurrent.textContent = turnLabel + ' ' + move.san + ' — menganalisis…';
+    }
+  }
+
+  els.moveList.querySelectorAll('.move-san.is-review-current').forEach((el) => {
+    el.classList.remove('is-review-current');
+  });
+  if (review.ply > 0) {
+    const current = els.moveList.querySelector('.move-san[data-ply="' + (review.ply - 1) + '"]');
+    if (current) current.classList.add('is-review-current');
+  }
+}
+
+function prepareReviewMoveList() {
+  let ply = 0;
+  for (const el of els.moveList.querySelectorAll('.move-san')) {
+    el.classList.remove('is-latest', 'is-review-current');
+    if (!el.textContent) continue;
+    el.dataset.ply = String(ply);
+    ply += 1;
+  }
+}
+
+function cleanupReviewMoveList() {
+  let lastNonEmpty = null;
+  for (const el of els.moveList.querySelectorAll('.move-san')) {
+    el.classList.remove('is-review-current');
+    delete el.dataset.ply;
+    delete el.dataset.quality;
+    delete el.dataset.mark;
+    el.removeAttribute('title');
+    if (el.textContent) lastNonEmpty = el;
+  }
+  if (lastNonEmpty) lastNonEmpty.classList.add('is-latest');
+}
+
+function clearReview() {
+  const review = state.review;
+  if (!review) return false;
+  state.review = null;
+  review.token = null;
+  if (review.running) {
+    review.running = false;
+    engine.cancel();
+  }
+  els.reviewPanel.hidden = true;
+  cleanupReviewMoveList();
+  return true;
+}
+
+function exitReview() {
+  if (!clearReview()) return;
+  renderBoard();
+  updateCaptured();
+  updateStatus();
+  updateTurnCards();
+  updateControls();
+  renderEval();
+}
+
+function goToReviewPly(ply) {
+  const review = state.review;
+  if (!review) return;
+  const next = Math.max(0, Math.min(review.total, Number(ply) || 0));
+  if (next === review.ply) return;
+  review.ply = next;
+  try {
+    review.game.load(review.fens[next]);
+  } catch (_) {
+    /* posisi review tidak dapat dimuat */
+  }
+  renderBoard();
+  updateCaptured();
+  renderEval();
+  updateStatus();
+  renderReviewPanel();
+}
+
+async function analyzeReview(review) {
+  if (!review || review.running) return;
+  review.running = true;
+  try {
+    try {
+      if (!state.engineReady) await state.engineInitPromise;
+    } catch (_) {
+      if (state.review === review) {
+        review.status = 'error';
+        review.error = 'Mesin tidak tersedia';
+        renderReviewPanel();
+        updateStatus();
+      }
+      return;
+    }
+    for (let i = 0; i <= review.total; i++) {
+      if (state.review !== review || review.token == null) return;
+      const entry = { white: null, best: null };
+      const fen = review.fens[i];
+      if (i === review.total) {
+        const terminal = new Chess(fen);
+        if (terminal.isCheckmate()) {
+          entry.white = { cp: null, mate: terminal.turn() === 'w' ? -1 : 1 };
+        } else if (terminal.isDraw()) {
+          entry.white = { cp: 0, mate: null };
+        }
+      }
+      if (!entry.white) {
+        let lastScore = null;
+        let best = null;
+        try {
+          best = await engine.search({
+            fen,
+            skill: 20,
+            depth: REVIEW_DEPTH,
+            movetime: REVIEW_MOVETIME,
+            onInfo: (info) => {
+              if (info.score) lastScore = info.score;
+            },
+          });
+        } catch (error) {
+          if (state.review === review) {
+            review.status = 'error';
+            review.error = error && error.message ? error.message : 'Analisis gagal';
+          }
+          break;
+        }
+        if (state.review !== review || review.token == null) return;
+        if (!best) {
+          review.status = 'error';
+          review.error = 'Analisis dibatalkan';
+          break;
+        }
+        const turn = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+        entry.best = best;
+        entry.white = lastScore ? whiteEvalFromScore(lastScore, turn) : { cp: 0, mate: null };
+      }
+      review.analysis[i] = entry;
+      review.evaluated = i + 1;
+      if (i > 0) {
+        const idx = i - 1;
+        const classified = classifyReviewMove(review, idx);
+        if (classified) {
+          review.results[idx] = classified;
+          if ((idx % 2 === 0 ? 'w' : 'b') === state.humanColor) {
+            review.summary[classified.quality] += 1;
+          }
+          annotateReviewMove(review, idx);
+        }
+      }
+      if (state.review !== review) return;
+      renderReviewPanel();
+      renderEval();
+      updateStatus();
+    }
+    if (state.review === review) {
+      if (review.status === 'analyzing') review.status = 'done';
+      renderReviewPanel();
+      updateStatus();
+    }
+  } finally {
+    review.running = false;
+  }
+}
+
+function openReview() {
+  if (!state.result || state.review) return;
+  const moves = state.moveLog.slice();
+  if (!moves.length) {
+    toast('Belum ada langkah untuk direview');
+    return;
+  }
+  if (els.gameOverDialog.open) els.gameOverDialog.close();
+  if (els.confirmDialog.open) els.confirmDialog.close();
+  clearDragArtifacts();
+  resetSelection();
+
+  const replay = new Chess();
+  const fens = [replay.fen()];
+  for (const move of moves) {
+    let played = null;
+    try {
+      played = replay.move({
+        from: move.from,
+        to: move.to,
+        promotion: move.promotion || undefined,
+      });
+    } catch (_) {
+      played = null;
+    }
+    if (!played) {
+      toast('Riwayat langkah tidak dapat direview');
+      return;
+    }
+    fens.push(replay.fen());
+  }
+
+  const review = {
+    token: {},
+    moves,
+    fens,
+    game: new Chess(fens[0]),
+    ply: 0,
+    total: moves.length,
+    analysis: new Array(moves.length + 1).fill(null),
+    results: new Array(moves.length).fill(null),
+    summary: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
+    evaluated: 0,
+    status: 'analyzing',
+    running: false,
+    error: null,
+  };
+  state.review = review;
+  prepareReviewMoveList();
+  els.reviewPanel.hidden = false;
+  renderBoard();
+  updateCaptured();
+  updateStatus();
+  updateTurnCards();
+  updateControls();
+  renderEval();
+  renderReviewPanel();
+  void analyzeReview(review);
 }
 
 function afterMove(move) {
@@ -1081,6 +1495,7 @@ function startNewGame(color) {
   engine.cancel();
   clearDragArtifacts();
   closeDialogs();
+  clearReview();
 
   state.game = new Chess();
   state.moveLog = [];
@@ -1119,6 +1534,7 @@ function undoMove() {
   state.result = null;
   if (els.gameOverDialog.open) els.gameOverDialog.close();
   clearDragArtifacts();
+  clearReview();
 
   const last = state.moveLog.pop();
   state.game.undo();
@@ -1812,6 +2228,10 @@ function bindEvents() {
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && dragCtx) cancelActiveDrag();
+    if (state.review && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (event.key === 'ArrowLeft') goToReviewPly(state.review.ply - 1);
+      else if (event.key === 'ArrowRight') goToReviewPly(state.review.ply + 1);
+    }
   });
 
   els.flipBtn.addEventListener('click', flipBoard);
@@ -1857,6 +2277,20 @@ function bindEvents() {
   els.gameOverClose.addEventListener('click', () => {
     if (els.gameOverDialog.open) els.gameOverDialog.close();
   });
+  els.gameOverReview.addEventListener('click', openReview);
+  els.reviewBtn.addEventListener('click', openReview);
+  els.reviewPrev.addEventListener('click', () => {
+    if (state.review) goToReviewPly(state.review.ply - 1);
+  });
+  els.reviewNext.addEventListener('click', () => {
+    if (state.review) goToReviewPly(state.review.ply + 1);
+  });
+  els.reviewExit.addEventListener('click', exitReview);
+  els.moveList.addEventListener('click', (event) => {
+    if (!state.review) return;
+    const san = event.target.closest('.move-san[data-ply]');
+    if (san) goToReviewPly(Number(san.dataset.ply) + 1);
+  });
 
   els.promoCancel.addEventListener('click', cancelPromotion);
   els.promotionDialog.addEventListener('cancel', (event) => {
@@ -1899,9 +2333,12 @@ function init() {
     window.__gambitDebug = {
       state,
       engine,
+      soundAssets,
       makeHumanMove,
       startNewGame,
       undoMove,
+      openReview,
+      exitReview,
       squareRect,
       selectSquare,
       renderAll,

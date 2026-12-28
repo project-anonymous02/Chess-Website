@@ -24,6 +24,12 @@ CI: [![CI — Gambit](https://github.com/project-anonymous02/Chess-Website/actio
 - **Fitur permainan** — daftar langkah SAN, bidak tertangkap + selisih materi,
   batal langkah (Undo), menyerah, main lagi, salin PGN, salin FEN, putar papan,
   dialog promosi, dan dialog konfirmasi.
+- **Review Game setelah game berakhir** — tombol **Review Game** di dialog
+  skakmat/remis/menyerah (dan di panel aksi) menganalisis setiap posisi dengan
+  Stockfish di latar belakang, menandai kualitas tiap langkah (★ Terbaik,
+  ✓ Baik, ?! Kurang Tepat, ? Kesalahan, ?? Blunder), menampilkan langkah
+  terbaik, ringkasan kualitas langkahmu, dan navigasi langkah (◀ ▶, klik langkah,
+  atau tombol panah keyboard) langsung di papan.
 - **Suara bidak Chess.com** — suara langkah dan tangkapan dari Myinstants
   disimpan lokal sebagai MP3 dan dinormalisasi agar terdengar jelas; bisa
   dimatikan lewat tombol **Suara**.
@@ -67,6 +73,9 @@ Yang diuji (`tests/e2e.mjs`, Chromium headless via Playwright):
 - drag & drop nyata, hover legal, balasan bot, klik-untuk-jalan, dan undo;
 - suara langkah/tangkapan, toggle suara mati/nyala, materi tertangkap;
 - promosi pion, putar papan, konfirmasi game baru, menyerah, main lagi;
+- review game setelah skakmat (Fool's mate): analisis Stockfish selesai,
+  klasifikasi langkah, ringkasan, navigasi ◀ ▶ dan klik langkah, keluar review,
+  serta pembatalan analisis saat game baru dimulai;
 - giliran bot: total waktu, long task, depth/PV engine;
 - layout mobile 390 px tanpa overflow horizontal dan tanpa error runtime/jaringan.
 
@@ -106,14 +115,15 @@ SITE_URL=https://chess-website-xi.vercel.app npm test
 | tests/e2e.mjs | Pengujian E2E, fungsional, performa, dan layout mobile |
 | .github/workflows/ci.yml | Workflow GitHub Actions untuk menjalankan pengujian |
 
-Level Stockfish:
+Level Stockfish (level ramah pemula: depth rendah, waktu singkat, dan peluang
+langkah acak agar tidak terlalu kuat):
 
-| Level | Skill | Depth | Waktu |
-| --- | --- | --- | --- |
-| Pemula | 0 | 3 | 250 ms |
-| Menengah | 5 | 6 | 500 ms |
-| Mahir | 12 | 10 | 1000 ms |
-| Ahli | 20 | 16 | 2000 ms |
+| Level | Skill | Depth | Waktu | Langkah acak |
+| --- | --- | --- | --- | --- |
+| Pemula | 0 | 1 | 80 ms | 40% |
+| Menengah | 1 | 2 | 140 ms | 20% |
+| Mahir | 6 | 5 | 400 ms | 6% |
+| Ahli | 14 | 9 | 900 ms | 0% |
 
 ## Deploy ke Vercel
 

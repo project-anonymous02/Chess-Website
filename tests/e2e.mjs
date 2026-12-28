@@ -146,6 +146,7 @@ async function main() {
   let baseURL;
   if (EXTERNAL_SITE) {
     baseURL = new URL(EXTERNAL_SITE).href;
+    if (!baseURL.endsWith('/')) baseURL += '/';
   } else {
     const local = await startStaticServer();
     server = local.server;
@@ -272,10 +273,24 @@ async function main() {
 
   await check('unlock-audio-decode', async () => {
     await page.locator('#statusTitle').click();
-    await page.waitForTimeout(700);
+    await page.waitForFunction(
+      () => {
+        const assets = window.__gambitDebug.soundAssets;
+        return Boolean(assets && assets.move.buffer && assets.capture.buffer);
+      },
+      null,
+      { timeout: 15000 }
+    );
     const events = await page.evaluate(() => window.__audioEvents.slice());
     assert.equal(events.length, 0, 'unlock tidak boleh memutar suara');
-    return { audioEventsAfterUnlock: events.length };
+    const durations = await page.evaluate(() => {
+      const assets = window.__gambitDebug.soundAssets;
+      return {
+        move: Number(assets.move.buffer.duration.toFixed(3)),
+        capture: Number(assets.capture.buffer.duration.toFixed(3)),
+      };
+    });
+    return { audioEventsAfterUnlock: events.length, durations };
   });
 
   const normalMove = await check('perf-normal-move', async () => {
@@ -848,7 +863,7 @@ async function main() {
     assert.equal(over.emblem, '♚');
     assert.match(over.statusTitle, /menyerah/i);
     assert.equal(over.resignDisabled, true);
-    assert.equal(over.undoDisabled, true);
+    assert.equal(over.undoDisabled, false);
     await page.locator('#gameOverAgain').click();
     await page.waitForTimeout(150);
     const reset = await page.evaluate(() => {
@@ -874,6 +889,251 @@ async function main() {
       sameFirstSquare: true,
     });
     return { over: over.title, moves: over.moves, reset: true };
+  });
+
+  await check('checkmate-game-review', async () => {
+    await page.evaluate(() => {
+      const d = window.__gambitDebug;
+      d.startNewGame('w');
+      const play = (humanAfter, from, to) => {
+        d.state.humanColor = humanAfter;
+        d.makeHumanMove(from, to);
+      };
+      play('b', 'f2', 'f3');
+      play('w', 'e7', 'e5');
+      play('b', 'g2', 'g4');
+      play('w', 'd8', 'h4');
+    });
+    await page.waitForFunction(() => document.getElementById('gameOverDialog').open, null, {
+      timeout: 8000,
+    });
+    const over = await page.evaluate(() => ({
+      title: document.getElementById('gameOverTitle').textContent.trim(),
+      emblem: document.getElementById('gameOverEmblem').textContent.trim(),
+      moves: document.getElementById('gameOverMoves').textContent.trim(),
+      reviewDisabled: document.getElementById('gameOverReview').disabled,
+      reviewBtnHidden: document.getElementById('reviewBtn').hidden,
+      moveLog: window.__gambitDebug.state.moveLog.map((move) => move.san),
+      winner: window.__gambitDebug.state.result && window.__gambitDebug.state.result.winner,
+    }));
+    assert.match(over.title, /Skakmat/);
+    assert.equal(over.emblem, '♚');
+    assert.equal(over.moves, '2 langkah dimainkan');
+    assert.equal(over.reviewDisabled, false);
+    assert.equal(over.reviewBtnHidden, false);
+    assert.equal(over.winner, 'b');
+    assert.deepEqual(over.moveLog, ['f3', 'e5', 'g4', 'Qh4#']);
+
+    await page.locator('#gameOverReview').click();
+    await page.waitForFunction(
+      () => {
+        const review = window.__gambitDebug.state.review;
+        return Boolean(review) && review.status !== 'analyzing';
+      },
+      null,
+      { timeout: 25000 }
+    );
+    const review = await page.evaluate(() => {
+      const review = window.__gambitDebug.state.review;
+      const board = document.getElementById('board');
+      return {
+        dialogOpen: document.getElementById('gameOverDialog').open,
+        panelHidden: document.getElementById('reviewPanel').hidden,
+        status: review.status,
+        error: review.error,
+        total: review.total,
+        ply: review.ply,
+        summary: { ...review.summary },
+        qualities: review.results.map((item) => (item ? item.quality : null)),
+        bestSans: review.results.map((item) => (item ? item.bestSan : null)),
+        statusTitle: document.getElementById('statusTitle').textContent.trim(),
+        statusDetail: document.getElementById('statusDetail').textContent.trim(),
+        marks: [...document.querySelectorAll('#moveList .move-san[data-quality]')].map(
+          (el) => el.dataset.ply + ':' + el.dataset.quality
+        ),
+        chips: document.querySelectorAll('#reviewSummary .review-chip').length,
+        reviewBtnHidden: document.getElementById('reviewBtn').hidden,
+        undoDisabled: document.getElementById('undoBtn').disabled,
+        prevDisabled: document.getElementById('reviewPrev').disabled,
+        nextDisabled: document.getElementById('reviewNext').disabled,
+        squares: board.querySelectorAll('.square').length,
+        pieces: board.querySelectorAll('.piece').length,
+      };
+    });
+    assert.equal(review.dialogOpen, false);
+    assert.equal(review.panelHidden, false);
+    assert.equal(review.status, 'done');
+    assert.equal(review.error, null);
+    assert.equal(review.total, 4);
+    assert.equal(review.ply, 0);
+    assert.equal(review.qualities[3], 'best');
+    assert.equal(review.bestSans[3], 'Qh4#');
+    assert.ok(
+      review.qualities.every((quality) =>
+        ['best', 'good', 'inaccuracy', 'mistake', 'blunder'].includes(quality)
+      ),
+      `kualitas tidak lengkap: ${JSON.stringify(review.qualities)}`
+    );
+    assert.equal(review.marks.length, 4);
+    assert.equal(review.chips, 5);
+    const summaryTotal = Object.values(review.summary).reduce((sum, count) => sum + count, 0);
+    assert.equal(
+      summaryTotal,
+      2,
+      `ringkasan harus menghitung 2 langkah Putih: ${JSON.stringify(review.summary)}`
+    );
+    assert.equal(review.statusTitle, 'Review Game');
+    assert.match(review.statusDetail, /Posisi awal/);
+    assert.equal(review.reviewBtnHidden, true);
+    assert.equal(review.undoDisabled, true);
+    assert.equal(review.prevDisabled, true);
+    assert.equal(review.nextDisabled, false);
+    assert.equal(review.squares, 64);
+    assert.equal(review.pieces, 32);
+
+    await page.locator('#reviewNext').click();
+    await page.waitForTimeout(60);
+    const atPly1 = await page.evaluate(() => {
+      const d = window.__gambitDebug;
+      const pieceAt = (square) => {
+        const piece = document.querySelector(`.square[data-square="${square}"] .piece`);
+        return piece ? piece.dataset.color + piece.dataset.type : null;
+      };
+      return {
+        ply: d.state.review.ply,
+        f2: pieceAt('f2'),
+        f3: pieceAt('f3'),
+        prevDisabled: document.getElementById('reviewPrev').disabled,
+        plyLabel: document.getElementById('reviewPly').textContent.trim(),
+        currentSan: document.querySelector('.move-san.is-review-current')?.textContent || null,
+        lastSquares: [...document.querySelectorAll('.square.is-last')]
+          .map((el) => el.dataset.square)
+          .sort(),
+        sameFirstSquare: document.querySelector('#board .square') === window.__firstSquare,
+      };
+    });
+    assert.deepEqual(atPly1, {
+      ply: 1,
+      f2: null,
+      f3: 'wp',
+      prevDisabled: false,
+      plyLabel: 'Langkah 1/4',
+      currentSan: 'f3',
+      lastSquares: ['f2', 'f3'],
+      sameFirstSquare: true,
+    });
+
+    await page.locator('#moveList .move-san[data-ply="3"]').click();
+    await page.waitForTimeout(60);
+    const atEnd = await page.evaluate(() => {
+      const d = window.__gambitDebug;
+      const pieceAt = (square) => {
+        const piece = document.querySelector(`.square[data-square="${square}"] .piece`);
+        return piece ? piece.dataset.color + piece.dataset.type : null;
+      };
+      return {
+        ply: d.state.review.ply,
+        h4: pieceAt('h4'),
+        d8: pieceAt('d8'),
+        nextDisabled: document.getElementById('reviewNext').disabled,
+        plyLabel: document.getElementById('reviewPly').textContent.trim(),
+        currentSan: document.querySelector('.move-san.is-review-current')?.textContent || null,
+        lastSquares: [...document.querySelectorAll('.square.is-last')]
+          .map((el) => el.dataset.square)
+          .sort(),
+        statusDetail: document.getElementById('statusDetail').textContent.trim(),
+        kingInCheck: document.querySelector('.square[data-square="e1"]').classList.contains('is-check'),
+        sameFirstSquare: document.querySelector('#board .square') === window.__firstSquare,
+      };
+    });
+    assert.equal(atEnd.ply, 4);
+    assert.equal(atEnd.h4, 'bq');
+    assert.equal(atEnd.d8, null);
+    assert.equal(atEnd.nextDisabled, true);
+    assert.equal(atEnd.plyLabel, 'Langkah 4/4');
+    assert.equal(atEnd.currentSan, 'Qh4#');
+    assert.deepEqual(atEnd.lastSquares, ['d8', 'h4']);
+    assert.match(atEnd.statusDetail, /Qh4#/);
+    assert.equal(atEnd.kingInCheck, true);
+    assert.equal(atEnd.sameFirstSquare, true);
+
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(50);
+    const afterKey = await page.evaluate(() => window.__gambitDebug.state.review.ply);
+    assert.equal(afterKey, 3);
+
+    await page.locator('#reviewExit').click();
+    await page.waitForTimeout(80);
+    const exited = await page.evaluate(() => {
+      const d = window.__gambitDebug;
+      const pieceAt = (square) => {
+        const piece = document.querySelector(`.square[data-square="${square}"] .piece`);
+        return piece ? piece.dataset.color + piece.dataset.type : null;
+      };
+      return {
+        review: d.state.review,
+        panelHidden: document.getElementById('reviewPanel').hidden,
+        statusTitle: document.getElementById('statusTitle').textContent.trim(),
+        reviewBtnHidden: document.getElementById('reviewBtn').hidden,
+        annotated: document.querySelectorAll('#moveList .move-san[data-quality]').length,
+        markers: document.querySelectorAll('#moveList .move-san[data-ply]').length,
+        h4: pieceAt('h4'),
+        lastSquares: [...document.querySelectorAll('.square.is-last')]
+          .map((el) => el.dataset.square)
+          .sort(),
+        latestSan: document.querySelector('.move-san.is-latest')?.textContent || null,
+        undoDisabled: document.getElementById('undoBtn').disabled,
+      };
+    });
+    assert.equal(exited.review, null);
+    assert.equal(exited.panelHidden, true);
+    assert.match(exited.statusTitle, /Skakmat/);
+    assert.equal(exited.reviewBtnHidden, false);
+    assert.equal(exited.annotated, 0);
+    assert.equal(exited.markers, 0);
+    assert.equal(exited.h4, 'bq');
+    assert.deepEqual(exited.lastSquares, ['d8', 'h4']);
+    assert.equal(exited.latestSan, 'Qh4#');
+    assert.equal(exited.undoDisabled, false);
+
+    await page.locator('#reviewBtn').click();
+    await page.waitForFunction(() => Boolean(window.__gambitDebug.state.review), null, {
+      timeout: 5000,
+    });
+    await page.locator('#newGameBtn').click();
+    await page.waitForTimeout(150);
+    const resetDuringReview = await page.evaluate(() => {
+      const d = window.__gambitDebug;
+      const board = document.getElementById('board');
+      return {
+        review: d.state.review,
+        panelHidden: document.getElementById('reviewPanel').hidden,
+        result: d.state.result,
+        moveLog: d.state.moveLog.map((move) => move.san),
+        pieces: board.querySelectorAll('.piece').length,
+        squares: board.querySelectorAll('.square').length,
+        rows: document.querySelectorAll('.move-row').length,
+        reviewBtnHidden: document.getElementById('reviewBtn').hidden,
+        sameFirstSquare: board.querySelector('.square') === window.__firstSquare,
+      };
+    });
+    assert.deepEqual(resetDuringReview, {
+      review: null,
+      panelHidden: true,
+      result: null,
+      moveLog: [],
+      pieces: 32,
+      squares: 64,
+      rows: 0,
+      reviewBtnHidden: true,
+      sameFirstSquare: true,
+    });
+    return {
+      summary: review.summary,
+      qualities: review.qualities,
+      bestSan: review.bestSans[3],
+      navigation: [atPly1.ply, atEnd.ply, afterKey],
+    };
   });
 
   await check('perf-bot-turn-and-long-tasks', async () => {
