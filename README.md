@@ -4,7 +4,8 @@ Situs catur lengkap yang berjalan sepenuhnya di browser: aturan catur resmi,
 interaksi geser (drag & drop) dengan animasi angkat bidak, highlight langkah
 legal, dan bot **Stockfish 19 Lite** (WASM) yang berjalan di Web Worker.
 
-Repositori: <https://github.com/project-anonymous02/Chess-Website>
+Repositori: <https://github.com/project-anonymous02/Chess-Website>  
+Demo langsung: <https://chess-website-xi.vercel.app>
 
 ## Fitur
 
@@ -76,8 +77,11 @@ Level Stockfish:
 
 ## Deploy ke Vercel
 
-Proyek ini disiapkan untuk Vercel sebagai situs statis (preset Other, tanpa
-build command, output di root). vercel.json memastikan:
+Situs produksi berjalan di <https://chess-website-xi.vercel.app> pada proyek
+Vercel bernama chess-website sebagai situs statis (tanpa build command, output
+di root). Untuk deployment otomatis, hubungkan repositori GitHub ke proyek
+Vercel melalui dashboard Vercel agar setiap push ke branch main dideploy ke
+produksi. vercel.json memastikan:
 
 - engine/stockfish-19-lite-single.wasm disajikan sebagai application/wasm dan
   engine/stockfish-19-lite-single.js sebagai text/javascript;
@@ -85,8 +89,8 @@ build command, output di root). vercel.json memastikan:
 - header keamanan dasar (nosniff, Referrer-Policy, X-Frame-Options,
   Permissions-Policy).
 
-Hubungkan repositori GitHub ke proyek Vercel bernama chess-website; setiap push
-ke branch main akan dideploy ke produksi.
+Repositori ini juga tersedia secara publik di GitHub dan siap dipakai sebagai
+sumber deployment Vercel.
 
 ## Lisensi & Atribusi
 
